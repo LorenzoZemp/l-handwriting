@@ -24,8 +24,8 @@ from fontTools.pens.reverseContourPen import ReverseContourPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LETTERS_SHEET = REPO_ROOT / "assets" / "sheets" / "letters_sheet.jpg"
-DEFAULT_SYMBOLS_SHEET = REPO_ROOT / "assets" / "sheets" / "symbols_sheet.jpg"
+DEFAULT_LETTERS_SHEET = REPO_ROOT / "assets" / "sheets" / "letters_sheet.png"
+DEFAULT_SYMBOLS_SHEET = REPO_ROOT / "assets" / "sheets" / "symbols_sheet.png"
 DEFAULT_OUT_TTF = REPO_ROOT / "dist" / "l-handwriting.ttf"
 DEFAULT_PREVIEW_DIR = REPO_ROOT / "assets" / "previews"
 
@@ -44,6 +44,7 @@ SYMBOLS_ROWS = [
     list("()[]{}/\\"),
     list("+-=*<>%~"),
     list(",.'\"_|^`"),
+    ["\u2013", "\u2014", "\u2026", "\u2022"],  # – — … •
 ]
 
 # OpenType / TrueType font metrics (1000 UPM)
@@ -52,10 +53,15 @@ ASCENDER = 920
 DESCENDER = -280
 LINE_GAP = 80
 TARGET_CAP = 770.0
-UPSCALE = 4
+UPSCALE = 2
 
 
-def segment_sheet(img_path: Path, expected_rows: list[list[str]], merge_x_gap: int):
+def segment_sheet(
+    img_path: Path,
+    expected_rows: list[list[str]],
+    merge_x_gap: int,
+    row_merge_x_gaps: dict[int, int] | None = None,
+):
     """Segment a black-on-white glyph sheet into labeled bounding boxes and
     linearly fitted per-row baselines.
     """
@@ -127,13 +133,14 @@ def segment_sheet(img_path: Path, expected_rows: list[list[str]], merge_x_gap: i
 
     for r_idx, (r_boxes, expected_chars) in enumerate(zip(row_comps, expected_rows)):
         r_boxes.sort(key=lambda b: b["x0"])
+        gap = row_merge_x_gaps.get(r_idx, merge_x_gap) if row_merge_x_gaps else merge_x_gap
         groups: list[dict] = []
         for b in r_boxes:
             if not groups:
                 groups.append(dict(b))
             else:
                 prev = groups[-1]
-                if b["x0"] <= prev["x1"] + merge_x_gap:
+                if b["x0"] <= prev["x1"] + gap:
                     prev["x0"] = min(prev["x0"], b["x0"])
                     prev["y0"] = min(prev["y0"], b["y0"])
                     prev["x1"] = max(prev["x1"], b["x1"])
@@ -430,7 +437,7 @@ def render_segmentation_preview(
     out_path: Path,
 ):
     """Render a side-by-side visualization of segmented bounding boxes and fitted baselines."""
-    def annotate(img_path: Path, glyphs: dict, baselines: dict, title: str, crop_box=None):
+    def annotate(img_path: Path, glyphs: dict, baselines: dict, title: str):
         im = Image.open(img_path).convert("RGB")
         draw = ImageDraw.Draw(im)
         # Draw fitted baselines per row
@@ -450,12 +457,17 @@ def render_segmentation_preview(
                 width=2,
             )
             draw.text((g["x0"], max(0, g["y0"] - 14)), ch, fill=(30, 85, 200))
-        if crop_box:
-            im = im.crop(crop_box)
+        if glyphs:
+            pad_c = 45
+            cx0 = max(0, min(g["x0"] for g in glyphs.values()) - pad_c)
+            cy0 = max(0, min(g["y0"] for g in glyphs.values()) - pad_c)
+            cx1 = min(im.width, max(g["x1"] for g in glyphs.values()) + pad_c)
+            cy1 = min(im.height, max(g["y1"] for g in glyphs.values()) + pad_c)
+            im = im.crop((cx0, cy0, cx1, cy1))
         return im, title
 
-    im1, _ = annotate(letters_path, g_let, b_let, "Letters Sheet (52 glyphs)", crop_box=(30, 210, 994, 870))
-    im2, _ = annotate(symbols_path, g_sym, b_sym, "Digits & Symbols Sheet (42 glyphs)", crop_box=(40, 80, 1112, 810))
+    im1, _ = annotate(letters_path, g_let, b_let, "Letters Sheet (52 glyphs)")
+    im2, _ = annotate(symbols_path, g_sym, b_sym, "Digits, Symbols & Extras Sheet (46 glyphs)")
 
     target_h = 620
     im1 = im1.resize((int(im1.width * target_h / im1.height), target_h), Image.Resampling.LANCZOS)
@@ -482,7 +494,7 @@ def render_segmentation_preview(
     except OSError:
         cap_font = ImageFont.load_default()
     draw.text((x1, pad + 6), "1. Letters Sheet — 52 glyphs + fitted row baselines (blue)", fill=(36, 41, 47), font=cap_font)
-    draw.text((x2, pad + 6), "2. Digits & Symbols Sheet — 42 glyphs + bounding boxes (red)", fill=(36, 41, 47), font=cap_font)
+    draw.text((x2, pad + 6), "2. Digits, Symbols & Extras Sheet — 46 glyphs + bounding boxes (red)", fill=(36, 41, 47), font=cap_font)
 
     canvas.save(out_path)
     print(f"Saved segmentation preview to {out_path}")
@@ -519,7 +531,7 @@ def render_specimen(ttf_path: Path, out_path: Path, dark: bool = False):
     draw.text((56, 36), "L Handwriting", font=title_font, fill=fg)
     draw.text(
         (58, 128),
-        "104 glyphs  •  TrueType (1000 UPM)  •  Built from personal handwriting + Nano Banana",
+        "104 glyphs  •  TrueType (1000 UPM)  •  100% handwritten letters, digits & symbols",
         font=ui_font,
         fill=muted,
     )
@@ -545,7 +557,7 @@ def render_specimen(ttf_path: Path, out_path: Path, dark: bool = False):
         (40, "The quick brown fox jumps over the lazy dog.", fg),
         (36, "Pack my box with five dozen liquor jugs! (2026)", fg),
         (32, "Architecture: Client -> API Gateway -> Auth Service -> Postgres DB [v2.4]", accent),
-        (28, "Flow: photo (HEIC) -> Nano Banana -> vtracer -> Cu2Qu -> l-handwriting.ttf", fg),
+        (28, "Flow: notebook photos (HEIC) -> line removal -> vtracer -> Cu2Qu -> l-handwriting.ttf", fg),
         (24, "Notes: Latency < 12ms | 99.9% uptime | $1,600 + $1,300 = $2,900  —  \"looks natural!\"", fg),
         (20, "Medium body (20px): Hand-printed letterforms keep natural spacing, ascenders, and descenders.", muted),
         (16, "Small label (16px): Crisp quadratic TrueType curves remain legible even in compact diagram labels and sticky notes.", muted),
@@ -567,8 +579,13 @@ def build_font(
     out_ttf: Path,
     preview_dir: Path | None = None,
 ):
-    im_let, g_let, b_let = segment_sheet(letters_path, LETTERS_ROWS, merge_x_gap=14)
-    im_sym, g_sym, b_sym = segment_sheet(symbols_path, SYMBOLS_ROWS, merge_x_gap=24)
+    im_let, g_let, b_let = segment_sheet(letters_path, LETTERS_ROWS, merge_x_gap=32)
+    im_sym, g_sym, b_sym = segment_sheet(
+        symbols_path,
+        SYMBOLS_ROWS,
+        merge_x_gap=45,
+        row_merge_x_gaps={5: 65},
+    )
 
     cap_heights = [g["y1"] - g["y0"] for ch, g in g_let.items() if ch.isupper()]
     x_chars = set("acemnorsuvwxz")
@@ -584,18 +601,21 @@ def build_font(
     x_height_units = med_x * scale_let
     mid_axis = 0.5 * x_height_units + 95.0
 
-    # Gentle optical normalization for compact hand-drawn outliers while preserving exact stroke character
-    optical_boost = {
-        "X": 1.18,
-        "O": 1.12,
-        "T": 1.08,
-        "U": 1.06,
-        "u": 1.16,
-        "v": 1.16,
-        "o": 1.08,
-        "c": 1.06,
-        "e": 1.06,
-        "z": 1.06,
+    # Gentle optical normalization for compact/tall hand-drawn outliers while preserving exact stroke character
+    optical_boost: dict[str, float] = {
+        "A": 0.90,
+        "B": 0.90,
+        "C": 1.08,
+        "O": 1.18,
+        "R": 0.90,
+        "W": 1.12,
+        "X": 1.12,
+        "Y": 0.80,
+        "n": 1.08,
+        "o": 1.14,
+        "r": 1.08,
+        "s": 0.82,
+        "x": 1.24,
     }
 
     def sidebearings(ch: str) -> tuple[int, int]:
@@ -609,7 +629,7 @@ def build_font(
             return (26, 48)
         if ch in "iIl1!|":
             return (48, 48)
-        if ch in "+-=<>*~":
+        if ch in "+-=<>*~\u2013\u2014\u2022":
             return (46, 46)
         if ch == "_":
             return (20, 20)
@@ -637,15 +657,12 @@ def build_font(
             continue
 
         gh = ymax - ymin
-        if ch == "j":
-            target_ymin = -165.0
-        elif ch == "p":
-            target_ymin = max(-240.0, min(-120.0, (x_height_units * 1.06) - gh))
-        elif ch in ("g", "q", "y"):
+        if ch in ("g", "j", "p", "q", "y"):
             drop_px = g["y1"] - g["local_baseline"]
-            target_ymin = max(-255.0, min(-125.0, -drop_px * scale_let * boost))
+            target_ymin = max(-255.0, min(-110.0, -drop_px * scale_let * boost))
         elif ch == "Q":
-            target_ymin = -60.0
+            drop_px = g["y1"] - g["local_baseline"]
+            target_ymin = max(-110.0, min(-35.0, -drop_px * scale_let * boost))
         elif ch in round_bottom:
             target_ymin = -14.0
         else:
@@ -656,12 +673,26 @@ def build_font(
         glyph_adv[ch] = int(round((xmax - xmin) + lsb + rsb))
 
     # 2. Digits & symbols
+    sym_boost: dict[str, float] = {
+        "(": 1.25,
+        ")": 1.25,
+        "[": 1.25,
+        "]": 1.25,
+        ".": 0.72,
+        ",": 0.78,
+        "\u2013": 1.40,  # Ensure en-dash is visibly wider than hyphen '-'
+        "\u2014": 1.25,  # Ensure em-dash is clearly wider than en-dash '–'
+    }
     for ch, g in g_sym.items():
         paths_data, (_cx0, _cy0, _up_w, up_h) = trace_crop_to_svg_paths(im_sym, g, pad=6)
+        boost = sym_boost.get(ch, 1.0)
+        # For dashes, stretch horizontally only so stroke thickness stays identical
+        sx_sym = boost
+        sy_sym = 1.0 if ch in ("\u2013", "\u2014") else boost
         s = scale_sym / UPSCALE
 
-        def tf_raw(px, py, _s=s, _uh=up_h):
-            return (px * _s, (_uh - py) * _s)
+        def tf_raw(px, py, _s=s, _sx=sx_sym, _sy=sy_sym, _uh=up_h):
+            return (px * _s * _sx, (_uh - py) * _s * _sy)
 
         rec = draw_svg_paths_to_recording_pen(paths_data, tf_raw)
         xmin, ymin, xmax, ymax = get_recording_bounds(rec)
@@ -694,6 +725,10 @@ def build_font(
             target_ymin = 345.0 - gh * 0.5
         elif ch in "+-=<>*~":
             target_ymin = (480.0 if ch == "*" else mid_axis) - gh * 0.5
+        elif ch in ("\u2013", "\u2014", "\u2022"):
+            target_ymin = mid_axis - gh * 0.5
+        elif ch == "\u2026":
+            target_ymin = 0.0
         else:
             target_ymin = 0.0
 
@@ -701,7 +736,7 @@ def build_font(
         glyph_recs[ch] = translate_recording(rec, lsb - xmin, target_ymin - ymin)
         glyph_adv[ch] = int(round((xmax - xmin) + lsb + rsb))
 
-    # 3. Synthesized typographic extras
+    # 3. Curly quotes derived from handwritten ' and "
     extras: dict[str, tuple[RecordingPen, int]] = {}
     if "'" in glyph_recs:
         extras["\u2018"] = (glyph_recs["'"], glyph_adv["'"])
@@ -709,30 +744,6 @@ def build_font(
     if '"' in glyph_recs:
         extras["\u201C"] = (glyph_recs['"'], glyph_adv['"'])
         extras["\u201D"] = (glyph_recs['"'], glyph_adv['"'])
-    if "-" in glyph_recs:
-        rec_en = translate_recording(glyph_recs["-"], dx=0, dy=0, sx=1.45, sy=1.0)
-        ex0, _ey0, ex1, _ey1 = get_recording_bounds(rec_en)
-        rec_en = translate_recording(rec_en, dx=46 - ex0, dy=0)
-        extras["\u2013"] = (rec_en, int(round((ex1 - ex0) + 92)))
-
-        rec_em = translate_recording(glyph_recs["-"], dx=0, dy=0, sx=2.1, sy=1.0)
-        mx0, _my0, mx1, _my1 = get_recording_bounds(rec_em)
-        rec_em = translate_recording(rec_em, dx=46 - mx0, dy=0)
-        extras["\u2014"] = (rec_em, int(round((mx1 - mx0) + 92)))
-    if "." in glyph_recs:
-        dot = glyph_recs["."]
-        dx0, dy0, dx1, _dy1 = get_recording_bounds(dot)
-        step = (dx1 - dx0) + 60.0
-        ell = RecordingPen()
-        for k in range(3):
-            translate_recording(dot, dx=k * step, dy=0).replay(ell)
-        ex0, _ey0, ex1, _ey1 = get_recording_bounds(ell)
-        extras["\u2026"] = (ell, int(round((ex1 - ex0) + 90)))
-
-        bul = translate_recording(dot, dx=-dx0, dy=-dy0, sx=1.35, sy=1.35)
-        bx0, by0, bx1, by1 = get_recording_bounds(bul)
-        bul = translate_recording(bul, dx=60 - bx0, dy=(mid_axis - (by1 - by0) * 0.5) - by0)
-        extras["\u2022"] = (bul, int(round((bx1 - bx0) + 120)))
 
     # 4. Assemble TrueType font
     glyph_order = [".notdef", "space"]
@@ -776,12 +787,12 @@ def build_font(
             "copyright": "Copyright (c) 2026 Lorenzo Zemp",
             "familyName": family_name,
             "styleName": style_name,
-            "uniqueFontIdentifier": f"1.000;LSZ;{ps_name}",
+            "uniqueFontIdentifier": f"2.000;LSZ;{ps_name}",
             "fullName": f"{family_name} {style_name}",
-            "version": "Version 1.000",
+            "version": "Version 2.000",
             "psName": ps_name,
             "designer": "Lorenzo Zemp",
-            "description": "Personal handwritten TrueType font built from a handwriting sample and Nano Banana glyph sheets.",
+            "description": "Personal handwritten TrueType font built from 100% authentic handwritten letter, digit, and symbol sheets.",
             "licenseDescription": "MIT License",
         }
     )

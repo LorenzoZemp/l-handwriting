@@ -1,6 +1,6 @@
 # L Handwriting
 
-A personal handwritten TrueType font (`L Handwriting`, 104 glyphs) created from a single notebook photo of my handwriting using **Gemini + Nano Banana** and a reproducible Python vectorization & TrueType compilation pipeline.
+A personal handwritten TrueType font (`L Handwriting` v2.0, 104 glyphs) built directly from multi-take notebook photos of my handwriting using deterministic computer vision cleanup, spline vectorization, and TrueType font compilation.
 
 <p align="center">
   <picture>
@@ -22,7 +22,7 @@ A personal handwritten TrueType font (`L Handwriting`, 104 glyphs) created from 
 
 ## Quick Install
 
-Download [`dist/l-handwriting.ttf`](dist/l-handwriting.ttf) (55 KB, TrueType) and install it like any standard font:
+Download [`dist/l-handwriting.ttf`](dist/l-handwriting.ttf) (79 KB, TrueType) and install it like any standard font:
 
 **Linux**
 ```bash
@@ -50,45 +50,49 @@ Right-click `dist/l-handwriting.ttf` → **Install**.
 | Lowercase (26) | `a b c d e f g h i j k l m n o p q r s t u v w x y z` |
 | Digits (10) | `0 1 2 3 4 5 6 7 8 9` |
 | Punctuation & Symbols (32) | `! ? : ; & @ # $ ( ) [ ] { } / \ + - = * < > % ~ , . ' " _ \| ^ \`` |
-| Typographic Extras (8) | `‘ ’ “ ” – — … •` |
+| Typographic Extras (8) | `– — … •` (handwritten) + `‘ ’ “ ”` (from handwritten `'` / `"`) |
 | Control / Whitespace (2) | `.notdef`, `space` (`U+0020`, `U+00A0`) |
 
 ---
 
 ## How It Was Made
 
-Converting a real smartphone photo of handwriting on ruled paper into a clean, readable TrueType font combines generative image cleanup/synthesis with deterministic computer vision and font engineering.
+In v2.0, every letter, digit, punctuation mark, operator, dash, ellipsis, and bullet is extracted directly from real pen-on-paper handwriting — replacing v1's AI-synthesized symbols with 100% authentic handwritten forms.
 
 ```
-iPhone HEIC photo (ruled notebook)
+Two 4284×5712 iPhone HEIC notebook photos
+(2 takes of A–Z / a–z; 4 takes of 0–9, symbols & extras)
         │
-        ▼  pillow-heif (EXIF orient + tight crop)
-Cropped handwriting reference (A–Z, a–z + margin digits)
-        │
-        ├──▶ Nano Banana ──▶ assets/sheets/letters_sheet.jpg  (52 letters, pure B&W)
-        └──▶ Nano Banana ──▶ assets/sheets/symbols_sheet.jpg  (42 digits & symbols, style-matched)
+        ▼  pillow-heif + auto-deskew + illumination normalization
+        │  + hybrid vertical grey_closing (ruled-line & dot-grid removal)
+        ▼  multi-take segmentation & best-take curation
+        │  + pinhole healing & matched stroke-weight dilation
+        ├──▶ assets/sheets/letters_sheet.png  (52 letters, 2048×1860 lossless B&W)
+        └──▶ assets/sheets/symbols_sheet.png  (46 digits, symbols & extras, 2048×1860)
                                         │
                                         ▼  scipy.ndimage (connected components + row baseline fit)
-                            94 labeled glyph crops & baselines
+                            98 labeled glyph crops & baselines
                                         │
-                                        ▼  4× bicubic supersampling + Gaussian smooth + vtracer splines
+                                        ▼  2× bicubic supersampling + Gaussian smooth + vtracer splines
                             Smooth cubic Bézier SVG contours
                                         │
                                         ▼  point-in-polygon winding fix + fontTools Cu2QuPen
                             Quadratic TrueType outlines (1000 UPM)
                                         │
                                         ▼  FontBuilder (OS/2, hhea, cmap, hmtx, glyf, name, post)
-                             dist/l-handwriting.ttf (55 KB)
+                             dist/l-handwriting.ttf (79 KB, 104 glyphs)
 ```
 
-### 1. Source Capture & Two-Sheet Specimen Generation (Nano Banana)
+### 1. Multi-Take HEIC Capture & Deterministic Line Removal (`scripts/extract_sheets.py`)
 
-The starting point was a single 4284×5712 iPhone `HEIC` photo of hand-printed uppercase `A–Z` and lowercase `a–z` written with a gel pen on ruled/dotted notebook paper (with a few handwritten digits in the margin). Because cramming 95+ glyphs into a single image reduces per-glyph pixel resolution and blurs small punctuation, specimen generation was split into two dedicated `#000000`-on-`#FFFFFF` sheets:
+Two 4284×5712 iPhone `HEIC` photos of gel-pen handwriting on ruled/dotted notebook paper were captured:
+- **Letters photo**: 2 full takes of uppercase `A–Z` and lowercase `a–z`.
+- **Digits & Symbols photo**: 4 full takes of `0–9`, 32 ASCII punctuation/bracket/operator glyphs, plus handwritten en-dash (`–`), em-dash (`—`), ellipsis (`…`), and bullet (`•`).
 
-1. **Letters Sheet ([`assets/sheets/letters_sheet.jpg`](assets/sheets/letters_sheet.jpg), `1024×1024`)**: Preserves the exact 6-row spatial layout (`A–K`, `L–V`, `W–Z`, `a–k`, `l–v`, `w–z`) from the original photo so Nano Banana retains 1:1 fidelity to every personal quirk (serifed `I`, top-barred `J`, curved `E`, tailed `Q`, hooked lowercase `q`, tall `s`, etc.) while stripping ruled lines, dot grid, reverse-page bleed-through, shadows, and perspective tilt.
-2. **Digits & Symbols Sheet ([`assets/sheets/symbols_sheet.jpg`](assets/sheets/symbols_sheet.jpg), `1152×864`)**: Style-transfers the gel-pen stroke weight, rounded terminals, and handwritten digit forms from the reference photo to synthesize all 10 digits and 32 ASCII punctuation/operator symbols across 5 evenly spaced rows.
-
-Measuring stroke thickness via Euclidean distance transform (`scipy.ndimage.distance_transform_edt`) confirmed that both sheets matched pen weight closely: a stroke-width-to-height ratio of **0.1165** on the letters sheet vs **0.1143** on the symbols sheet (<2% variance).
+`scripts/extract_sheets.py` converts raw notebook photos into clean `#000000`-on-`#FFFFFF` canonical PNG sheets without generative artifacts:
+1. **Illumination normalization & auto-deskew**: Estimates uneven paper lighting via an 8× downsampled 85th-percentile background field, divides out shadows, and rotates each page (`-1.50°` / `+1.50°`) to maximize horizontal projection variance of the ruled lines.
+2. **Hybrid vertical morphological closing**: Combines `scipy.ndimage.grey_closing` with `(7, 1)` and `(5, 1)` kernels to build a clean ink seed that erases 2–3 px ruled lines and dot grids while preserving thin horizontal strokes (`-`, `=`, `_`) and small punctuation dots (`.`, `:`, `;`, `i`, `j`, `!`, `?`, `…`).
+3. **Multi-take curation & stroke-weight matching**: Selects the cleanest take per glyph from labeled contact sheets, heals microscopic gel-pen pinholes (`< 18 px²`), and applies calibrated circular Euclidean dilation (`1.1 px` on letters, `2.2 px` on symbols) so both sheets match stroke-width-to-height ratio within **1.74%** (`0.1032` on letters vs `0.1014` on symbols, `11.66 px` median stroke width) into [`assets/sheets/letters_sheet.png`](assets/sheets/letters_sheet.png) and [`assets/sheets/symbols_sheet.png`](assets/sheets/symbols_sheet.png).
 
 ### 2. Connected-Component Segmentation & Tilted Baseline Fitting
 
@@ -96,32 +100,31 @@ Measuring stroke thickness via Euclidean distance transform (`scipy.ndimage.dist
   <img alt="Glyph segmentation bounding boxes and fitted row baselines" src="assets/previews/segmentation.png" width="100%">
 </p>
 
-`scripts/build_font.py` extracts all 94 glyphs deterministically:
+`scripts/build_font.py` extracts all 98 handwritten glyphs deterministically:
 - Binarizes ink pixels (`intensity < 180`), removes stray speckles (`area < 15 px`), and locates horizontal row bands via vertical ink projections (`gap < 5 px`).
-- Merges horizontally overlapping or closely adjacent components within each row (`merge_x_gap`) so multi-part glyphs (`i`, `j`, `!`, `?`, `:`, `;`, `=`, `%`, `"`) stay unified as single characters.
-- Fits a linear least-squares baseline (`y = mx + b`) across non-descender characters in each row to absorb slight writing tilt and compute exact relative descender drops for `g`, `q`, and `y`.
+- Merges horizontally overlapping or closely adjacent components within each row (`merge_x_gap`: `32` for letters, `45` for symbols, `65` for the extras row) so multi-part glyphs (`i`, `j`, `!`, `?`, `:`, `;`, `=`, `%`, `"`, `…`) stay unified as single characters.
+- Fits a linear least-squares baseline (`y = mx + b`) across non-descender characters in each row to compute exact relative descender drops for `g`, `j`, `p`, `q`, `y`, and `Q`.
 
-### 3. 4× Supersampled Spline Tracing (`vtracer`)
+### 3. 2× Supersampled Spline Tracing (`vtracer`)
 
-Tracing raw ~50 px glyphs directly produces staircase artifacts along diagonal strokes. Instead, each cropped glyph is:
+Each ~113 px native glyph crop is:
 1. Masked tightly to exclude neighbor bleed and contrast-stretched (`[40, 220] → [0, 255]`).
-2. Upscaled **4×** with bicubic interpolation, smoothed with a gentle Gaussian blur (`radius = 1.1`), and re-thresholded at `145` to produce clean ~200 px subpixel-accurate silhouettes.
+2. Upscaled **2×** with bicubic interpolation, smoothed with a gentle Gaussian blur (`radius = 1.1`), and re-thresholded at `145` to produce clean ~230 px subpixel-accurate silhouettes.
 3. Vectorized into cubic Bézier SVG paths using [`vtracer`](https://github.com/visioncortex/vtracer) (`Config.bw()`, spline mode, `corner_threshold = 55`, `splice_threshold = 45`, `length_threshold = 4.0`, `path_precision = 3`).
 
 ### 4. Winding Orientation & Cubic-to-Quadratic TrueType Compilation
 
-TrueType `glyf` outlines require **quadratic** Bézier splines with strict contour winding in Y-up coordinates: **clockwise** for outer boundaries and **counter-clockwise** for inner counters/holes (otherwise closed loops such as `O`, `B`, `a`, `e`, `g`, `8`, `@`, `%` render filled in).
+TrueType `glyf` outlines require **quadratic** Bézier splines with strict contour winding in Y-up coordinates: **clockwise** for outer boundaries and **counter-clockwise** for inner counters/holes (so closed loops such as `O`, `B`, `a`, `e`, `g`, `8`, `@`, `%`, `&`, `*` render cleanly).
 
 For every glyph, `build_font.py`:
 - Splits SVG paths into closed subpaths, flips pixel Y-down coordinates into `1000 UPM` font space, and computes signed polygon areas.
 - Determines containment nesting depth via ray-casting point-in-polygon tests, reversing any subpath whose winding doesn't match its parity (`even depth → CW`, `odd depth → CCW`).
 - Converts cubic curves to TrueType quadratic curves using `fontTools.pens.cu2quPen.Cu2QuPen` (`max_err = 1.0`) and packs `glyf`, `loca`, `hmtx`, `cmap`, `head`, `hhea`, `OS/2`, `name`, `post`, and `maxp` via `FontBuilder`.
 
-### 5. Typographic Metrics, Optical Tuning & Synthesized Glyphs
+### 5. Typographic Metrics & Optical Tuning
 
-- **Font metrics (`1000 UPM`)**: `ascender = 920`, `descender = -280`, `lineGap = 80`, `capHeight = 770`, `xHeight = 434`. Cap height is intentionally tuned slightly larger (similar to Virgil / Excalifont) so casual handwritten text stays visually balanced alongside sans-serif UI fonts at 14–18 px.
-- **Optical alignment**: Round-bottomed glyphs (`C G O S U a c e o s u 0 3 6 8 9`) get subtle `-12` to `-14` unit baseline overshoot; `Q` drops `-60` units for its tail; operators (`+ - = < > ~`) center on a shared visual math axis (`y ≈ 312`); and a few naturally compact hand-drawn letters (`X`, `O`, `u`, `v`) receive mild proportional boosts (`1.06×–1.18×`) so words flow smoothly without losing hand-drawn character.
-- **Synthesized extras**: Smart/curly quotes (`‘ ’ “ ”`), horizontally stretched en/em dashes (`– —`), three-dot ellipsis (`…`), and a scaled centered bullet (`•`) are built programmatically from the traced handwritten punctuation outlines so stroke weight and ink texture stay 100% consistent.
+- **Font metrics (`1000 UPM`)**: `ascender = 920`, `descender = -280`, `lineGap = 80`, `capHeight = 770`, `xHeight = 504`.
+- **Optical alignment**: Round-bottomed glyphs (`C G O S U a c e o s u 0 3 6 8 9`) get subtle `-12` to `-14` unit baseline overshoot; `Q` uses its measured tail drop clamped to `[-110, -35]`; operators (`+ - = < > * ~ – — •`) center on the visual math axis; curly quotes (`‘ ’ “ ”`) reuse the handwritten `'` and `"` outlines; and gentle optical scaling normalizes natural pen-size outliers (`A`, `B`, `C`, `O`, `R`, `W`, `X`, `Y`, `n`, `o`, `r`, `s`, `x`, brackets, `.`, `,`, and en/em dashes).
 
 ---
 
@@ -139,10 +142,17 @@ Optional CLI flags:
 
 ```bash
 uv run scripts/build_font.py \
-  --letters assets/sheets/letters_sheet.jpg \
-  --symbols assets/sheets/symbols_sheet.jpg \
+  --letters assets/sheets/letters_sheet.png \
+  --symbols assets/sheets/symbols_sheet.png \
   --out dist/l-handwriting.ttf \
   --previews assets/previews
+```
+
+To re-extract canonical PNG sheets from the raw notebook HEIC photos (or inspect multi-take contact sheets):
+
+```bash
+uv run scripts/extract_sheets.py --contact-sheets
+uv run scripts/extract_sheets.py
 ```
 
 ---
@@ -153,15 +163,16 @@ uv run scripts/build_font.py \
 l-handwriting/
 ├── assets/
 │   ├── sheets/
-│   │   ├── letters_sheet.jpg     # Nano Banana cleaned A–Z / a–z sheet
-│   │   └── symbols_sheet.jpg     # Nano Banana generated 0–9 + symbols sheet
+│   │   ├── letters_sheet.png     # Lossless B&W A–Z / a–z sheet (from IMG_0833.HEIC)
+│   │   └── symbols_sheet.png     # Lossless B&W 0–9, symbols & extras sheet (from IMG_0834.HEIC)
 │   └── previews/
 │       ├── specimen_light.png    # Light-mode font specimen
 │       ├── specimen_dark.png     # Dark-mode font specimen
 │       └── segmentation.png      # Segmentation boxes & fitted row baselines
 ├── dist/
-│   └── l-handwriting.ttf         # Compiled TrueType font (104 glyphs)
+│   └── l-handwriting.ttf         # Compiled TrueType font (v2.000, 104 glyphs)
 ├── scripts/
+│   ├── extract_sheets.py         # HEIC deskew, ruled-line removal & canonical sheet builder
 │   └── build_font.py             # End-to-end segmentation, vectorization & TTF builder
 ├── pyproject.toml
 ├── LICENSE
